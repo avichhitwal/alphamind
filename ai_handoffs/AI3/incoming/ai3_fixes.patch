@@ -1,0 +1,173 @@
+diff -ruN a/alphamind.py b/alphamind.py
+--- a/alphamind.py	2026-12-26 15:35:54.728400129 +0000
++++ b/alphamind.py	2026-12-26 15:35:54.729222374 +0000
+@@ -37,7 +37,9 @@
+             elif strategy == "equal_weight_rebalanced":
+                 chosen=list(range(n)); periodic=True
+             elif strategy == "ml":
+-                scores = (ml_scores or {}).get(t, {})
++                if ml_scores is None or t not in ml_scores:
++                    raise ValueError(f"no ML scores for decision day {t}")
++                scores = ml_scores[t]
+                 ranked = sorted(scores, key=lambda j: (-scores[j], j))
+                 chosen = [j for j in ranked[:top] if scores[j] >= ml_threshold]
+                 periodic=True
+@@ -50,9 +52,7 @@
+             if rebalance:
+                 signal_equity=cash+sum(shares[j]*prices[t][j] for j in range(n))
+                 investable=max(0.0,signal_equity*(1-cash_reserve))
+-                raw=[min(max_weight,1.0/len(chosen)) if chosen else 0.0 for _ in chosen]
+-                total_raw=sum(raw)
+-                target_weight={j:(w/total_raw if total_raw else 0.0) for j,w in zip(chosen,raw)}
++                target_weight={j:min(max_weight,1.0/len(chosen)) for j in chosen}
+                 target_qty={j:math.floor(investable*target_weight[j]/prices[t][j]) for j in chosen}
+ 
+                 for j in range(n):
+@@ -63,11 +63,14 @@
+                         cash+=gross-c; shares[j]-=qty
+                         trades.append([t+1,j,"sell",qty,prices[t+1][j],c])
+ 
++                need=sum(max(0,target_qty[j]-shares[j])*prices[t+1][j] for j in chosen)*(1+cost)
++                scale=min(1.0,cash/need) if need else 1.0
++
+                 for j in chosen:
+                     desired=target_qty[j]
+                     if shares[j] >= desired:
+                         continue
+-                    qty=desired-shares[j]
++                    qty=math.floor((desired-shares[j])*scale)
+                     if qty <= 0:
+                         continue
+                     gross=qty*prices[t+1][j]; c=gross*cost
+diff -ruN a/src/train.py b/src/train.py
+--- a/src/train.py	2026-12-26 15:35:54.733342603 +0000
++++ b/src/train.py	2026-12-26 15:35:54.734144633 +0000
+@@ -8,7 +8,7 @@
+ 
+ from alphamind import market, simulate
+ from src.datasets import build_dataset
+-from src.features import FEATURE_COLUMNS
++from src.features import FEATURE_COLUMNS, point_in_time_dataset
+ from src.models import make_models
+ 
+ 
+@@ -21,6 +21,21 @@
+     return out
+ 
+ 
++START = 60  # first day with all features; every strategy starts here
++
++
++def build_ml_scores(predictions):
++    scores = {}
++    for row in predictions.itertuples(index=False):
++        scores.setdefault(int(row.seed), {}).setdefault(int(row.day), {})[int(row.asset)] = float(row.probability)
++    return scores
++
++
++def simulate_ml(prices, seed, scores):
++    return simulate(prices, strategy="ml", ml_scores=scores[seed], ml_threshold=0.55,
++                    top=5, hold=5, lookback=START, start=START)
++
++
+ def run(seeds, days=252, assets=12, horizon=5, out=Path("runs/phase2_smoke")):
+     out.mkdir(parents=True, exist_ok=True)
+     prices_by_seed = {seed: market(seed, days, assets) for seed in seeds}
+@@ -60,25 +75,22 @@
+         "test_seeds": sorted(test.seed.unique().tolist()),
+         "train_samples": len(train), "validation_samples": len(validation), "test_samples": len(test),
+     }, indent=2))
+-    ml_scores = {}
+-    for seed, seed_predictions in predictions.groupby("seed"):
+-        ml_scores[int(seed)] = {}
+-        for day, group in seed_predictions.groupby("day"):
+-            ml_scores[int(seed)][int(day)] = {
+-                int(row.asset): float(row.probability) for row in group.itertuples(index=False)
+-            }
++    # Inference rows must not depend on whether a future label exists.
++    live = pd.concat([point_in_time_dataset(prices_by_seed[x], x)
++                      for x in sorted(test.seed.unique())], ignore_index=True)
++    live["probability"] = selected.predict_proba(live[FEATURE_COLUMNS])[:, 1]
++    ml_scores = build_ml_scores(live)
+     test_seeds = sorted(test.seed.unique().tolist())
+     portfolio_rows = []
+     for seed in test_seeds:
+         prices = prices_by_seed[seed]
+         strategies = ("cash", "equal_weight", "equal_weight_rebalanced", "momentum")
+         for strategy in strategies:
+-            result = simulate(prices, strategy=strategy, hold=5 if strategy == "momentum" else 20)
++            result = simulate(prices, strategy=strategy, hold=5 if strategy == "momentum" else 20, start=START)
+             portfolio_rows.append({"seed": seed, "strategy": strategy, **{k: result[k] for k in (
+                 "total_return", "annualized_mark_return", "annualized_volatility", "sharpe_zero_rate",
+                 "max_drawdown", "turnover", "estimated_exit_cost", "trade_count")}})
+-        ml_result = simulate(prices, strategy="ml", ml_scores=ml_scores.get(seed, {}), ml_threshold=0.55,
+-                             top=5, hold=5, lookback=60)
++        ml_result = simulate_ml(prices, int(seed), ml_scores)
+         portfolio_rows.append({"seed": seed, "strategy": "ml", **{k: ml_result[k] for k in (
+             "total_return", "annualized_mark_return", "annualized_volatility", "sharpe_zero_rate",
+             "max_drawdown", "turnover", "estimated_exit_cost", "trade_count")}})
+diff -ruN a/test_phase2.py b/test_phase2.py
+--- a/test_phase2.py	2026-12-26 15:35:54.737555031 +0000
++++ b/test_phase2.py	2026-12-26 15:35:54.738362688 +0000
+@@ -3,6 +3,8 @@
+ from src.features import point_in_time_dataset
+ from src.labels import add_forward_labels
+ from src.datasets import build_dataset
++from src.train import build_ml_scores, simulate_ml
++from alphamind import simulate
+ 
+ 
+ def test_point_in_time_feature():
+@@ -22,25 +24,33 @@
+ 
+ 
+ def test_label_uses_entry_t_plus_one():
+-    prices = {1: np.array([[100.0], [110.0], [121.0], [133.1], [146.41], [161.051], [177.156]])}
+-    dataset = pd.DataFrame([{"seed": 1, "day": 0, "asset": 0, "feature_available_at": 0}])
+-    labeled = add_forward_labels(dataset, prices, horizon=5)
+-    assert labeled.iloc[0].label == 1
+-
+-
+-def test_ml_score_maps_do_not_mix_seeds():
+-    predictions = pd.DataFrame([
+-        {"seed": 851, "day": 60, "asset": 0, "probability": 0.1},
+-        {"seed": 852, "day": 60, "asset": 0, "probability": 0.9},
+-    ])
+-    ml_scores = {}
+-    for seed, seed_predictions in predictions.groupby("seed"):
+-        ml_scores[int(seed)] = {}
+-        for day, group in seed_predictions.groupby("day"):
+-            ml_scores[int(seed)][int(day)] = {int(row.asset): float(row.probability)
+-                                               for row in group.itertuples(index=False)}
+-    assert ml_scores[851][60][0] == 0.1
+-    assert ml_scores[852][60][0] == 0.9
++    # close t -> t+2 would be 10 -> 15 (up); the fill-based return is 20 -> 15 (down)
++    prices = {1: np.array([[10.0], [20.0], [15.0], [15.0]])}
++    dataset = pd.DataFrame([{"seed": 1, "day": 0, "asset": 0}])
++    assert add_forward_labels(dataset, prices, horizon=1).iloc[0].label == 0
++
++
++def test_each_seed_portfolio_uses_only_its_scores():
++    rows = [{"seed": seed, "day": t, "asset": a, "probability": 0.9 if a == pick else 0.1}
++            for seed, pick in ((851, 0), (852, 1)) for t in range(60, 70) for a in range(3)]
++    scores = build_ml_scores(pd.DataFrame(rows))
++    prices = [[100.0] * 3 for _ in range(71)]
++    for seed, pick in ((851, 0), (852, 1)):
++        trades = simulate_ml(prices, seed, scores)["trades"]
++        assert {x[1] for x in trades} == {pick}
++
++
++def test_all_assets_bought_when_fill_price_gaps_up():
++    prices = [[100.0] * 4 for _ in range(50)]
++    prices[21:] = [[105.0] * 4 for _ in range(29)]
++    result = simulate(prices, "equal_weight")
++    assert {x[1] for x in result["trades"]} == {0, 1, 2, 3}
++
++
++def test_max_weight_is_enforced():
++    prices = [[100.0] * 3 for _ in range(50)]
++    result = simulate(prices, "equal_weight", max_weight=0.1)
++    assert all(x[3] * x[4] <= 10_000 + 1e-6 for x in result["trades"])
+ 
+ 
+ def test_seed_splits_no_overlap():
