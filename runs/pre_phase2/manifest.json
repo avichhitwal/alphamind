@@ -1,0 +1,25 @@
+{
+  "version": "0.1",
+  "data": "synthetic only; not investment evidence",
+  "seeds": [
+    42
+  ],
+  "days": 252,
+  "assets": 12,
+  "strategies": [
+    "cash",
+    "equal_weight",
+    "momentum"
+  ],
+  "cost_model": "20 bps fees + 10 bps slippage each side; combined notional cost",
+  "execution": "next synthetic close, daily bars, fixed pre-trade sizing",
+  "risk_free_rate": 0,
+  "annualization_days": 252,
+  "benchmark": "equal_weight is comparison only, not a market index",
+  "limitations": [
+    "synthetic close-only data",
+    "no dividends, taxes, volume, partial fills, corporate actions or live market data",
+    "end positions marked, estimated exit costs separate",
+    "no AI training or parameter optimization"
+  ]
+}

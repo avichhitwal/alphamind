@@ -1,0 +1,53 @@
+[
+  {
+    "seed": 42,
+    "strategy": "cash",
+    "start": 0,
+    "end": 252,
+    "initial": 100000,
+    "final_mark": 100000.0,
+    "final_net_liquidation": 100000.0,
+    "total_return": 0.0,
+    "annualized_mark_return": 0.0,
+    "max_drawdown": 0,
+    "annualized_volatility": 0.0,
+    "sharpe_zero_rate": null,
+    "trade_count": 0,
+    "fees_and_slippage_paid": 0,
+    "estimated_exit_cost": 0.0
+  },
+  {
+    "seed": 42,
+    "strategy": "equal_weight",
+    "start": 0,
+    "end": 252,
+    "initial": 100000,
+    "final_mark": 68216.38135054887,
+    "final_net_liquidation": 68011.79106808711,
+    "total_return": -0.3178361864945114,
+    "annualized_mark_return": -0.3178361864945114,
+    "max_drawdown": -0.4303184252303005,
+    "annualized_volatility": 0.3218238607961154,
+    "sharpe_zero_rate": -1.0278694172276672,
+    "trade_count": 12,
+    "fees_and_slippage_paid": 299.04400639093814,
+    "estimated_exit_cost": 204.59028246175757
+  },
+  {
+    "seed": 42,
+    "strategy": "momentum",
+    "start": 0,
+    "end": 252,
+    "initial": 100000,
+    "final_mark": 84491.01698776205,
+    "final_net_liquidation": 84237.67266470961,
+    "total_return": -0.15508983012237954,
+    "annualized_mark_return": -0.15508983012237954,
+    "max_drawdown": -0.3301460499091359,
+    "annualized_volatility": 0.2957048690788475,
+    "sharpe_zero_rate": -0.4229030482162552,
+    "trade_count": 33,
+    "fees_and_slippage_paid": 3223.6397323727406,
+    "estimated_exit_cost": 253.34432305244638
+  }
+]
