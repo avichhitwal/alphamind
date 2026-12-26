@@ -3,6 +3,8 @@ import pandas as pd
 from src.features import point_in_time_dataset
 from src.labels import add_forward_labels
 from src.datasets import build_dataset
+from src.train import build_ml_scores, simulate_ml
+from alphamind import simulate
 
 
 def test_point_in_time_feature():
@@ -22,25 +24,33 @@ def test_future_perturbation_does_not_change_past_features():
 
 
 def test_label_uses_entry_t_plus_one():
-    prices = {1: np.array([[100.0], [110.0], [121.0], [133.1], [146.41], [161.051], [177.156]])}
-    dataset = pd.DataFrame([{"seed": 1, "day": 0, "asset": 0, "feature_available_at": 0}])
-    labeled = add_forward_labels(dataset, prices, horizon=5)
-    assert labeled.iloc[0].label == 1
+    # close t -> t+2 would be 10 -> 15 (up); the fill-based return is 20 -> 15 (down)
+    prices = {1: np.array([[10.0], [20.0], [15.0], [15.0]])}
+    dataset = pd.DataFrame([{"seed": 1, "day": 0, "asset": 0}])
+    assert add_forward_labels(dataset, prices, horizon=1).iloc[0].label == 0
 
 
-def test_ml_score_maps_do_not_mix_seeds():
-    predictions = pd.DataFrame([
-        {"seed": 851, "day": 60, "asset": 0, "probability": 0.1},
-        {"seed": 852, "day": 60, "asset": 0, "probability": 0.9},
-    ])
-    ml_scores = {}
-    for seed, seed_predictions in predictions.groupby("seed"):
-        ml_scores[int(seed)] = {}
-        for day, group in seed_predictions.groupby("day"):
-            ml_scores[int(seed)][int(day)] = {int(row.asset): float(row.probability)
-                                               for row in group.itertuples(index=False)}
-    assert ml_scores[851][60][0] == 0.1
-    assert ml_scores[852][60][0] == 0.9
+def test_each_seed_portfolio_uses_only_its_scores():
+    rows = [{"seed": seed, "day": t, "asset": a, "probability": 0.9 if a == pick else 0.1}
+            for seed, pick in ((851, 0), (852, 1)) for t in range(60, 70) for a in range(3)]
+    scores = build_ml_scores(pd.DataFrame(rows))
+    prices = [[100.0] * 3 for _ in range(71)]
+    for seed, pick in ((851, 0), (852, 1)):
+        trades = simulate_ml(prices, seed, scores)["trades"]
+        assert {x[1] for x in trades} == {pick}
+
+
+def test_all_assets_bought_when_fill_price_gaps_up():
+    prices = [[100.0] * 4 for _ in range(50)]
+    prices[21:] = [[105.0] * 4 for _ in range(29)]
+    result = simulate(prices, "equal_weight")
+    assert {x[1] for x in result["trades"]} == {0, 1, 2, 3}
+
+
+def test_max_weight_is_enforced():
+    prices = [[100.0] * 3 for _ in range(50)]
+    result = simulate(prices, "equal_weight", max_weight=0.1)
+    assert all(x[3] * x[4] <= 10_000 + 1e-6 for x in result["trades"])
 
 
 def test_seed_splits_no_overlap():

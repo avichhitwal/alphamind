@@ -1,4 +1,4 @@
-import argparse, json, platform, sys, time
+import argparse, json, platform, subprocess, sys
 from pathlib import Path
 import joblib
 import numpy as np
@@ -8,8 +8,37 @@ from sklearn.metrics import accuracy_score, roc_auc_score
 
 from alphamind import market, simulate
 from src.datasets import build_dataset
-from src.features import FEATURE_COLUMNS
+from src.features import FEATURE_COLUMNS, point_in_time_dataset
 from src.models import make_models
+
+
+def git_commit():
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    except Exception:
+        return None
+
+
+def average_cash_exposure(result, prices):
+    cash = float(result["initial"])
+    shares = [0] * len(prices[0])
+    trades_by_day = {}
+    for day, asset, side, qty, price, cost in result["trades"]:
+        trades_by_day.setdefault(int(day), []).append((int(asset), side, int(qty), float(price), float(cost)))
+    exposures = []
+    for day, equity in result["curve"]:
+        for asset, side, qty, price, cost in trades_by_day.get(int(day), []):
+            gross = qty * price
+            if side == "buy":
+                cash -= gross + cost
+                shares[asset] += qty
+            else:
+                cash += gross - cost
+                shares[asset] -= qty
+        holdings = sum(shares[j] * prices[int(day)][j] for j in range(len(shares)))
+        total = cash + holdings
+        exposures.append(cash / total if total else 0.0)
+    return float(np.mean(exposures)) if exposures else 0.0
 
 
 def metrics(y, pred, prob):
@@ -19,6 +48,21 @@ def metrics(y, pred, prob):
     except ValueError:
         out["roc_auc"] = None
     return out
+
+
+START = 60  # first day with all features; every strategy starts here
+
+
+def build_ml_scores(predictions):
+    scores = {}
+    for row in predictions.itertuples(index=False):
+        scores.setdefault(int(row.seed), {}).setdefault(int(row.day), {})[int(row.asset)] = float(row.probability)
+    return scores
+
+
+def simulate_ml(prices, seed, scores):
+    return simulate(prices, strategy="ml", ml_scores=scores[seed], ml_threshold=0.55,
+                    top=5, hold=5, lookback=START, start=START)
 
 
 def run(seeds, days=252, assets=12, horizon=5, out=Path("runs/phase2_smoke")):
@@ -60,28 +104,36 @@ def run(seeds, days=252, assets=12, horizon=5, out=Path("runs/phase2_smoke")):
         "test_seeds": sorted(test.seed.unique().tolist()),
         "train_samples": len(train), "validation_samples": len(validation), "test_samples": len(test),
     }, indent=2))
-    ml_scores = {}
-    for seed, seed_predictions in predictions.groupby("seed"):
-        ml_scores[int(seed)] = {}
-        for day, group in seed_predictions.groupby("day"):
-            ml_scores[int(seed)][int(day)] = {
-                int(row.asset): float(row.probability) for row in group.itertuples(index=False)
-            }
+    # Inference rows must not depend on whether a future label exists.
+    live = pd.concat([point_in_time_dataset(prices_by_seed[x], x)
+                      for x in sorted(test.seed.unique())], ignore_index=True)
+    live["probability"] = selected.predict_proba(live[FEATURE_COLUMNS])[:, 1]
+    ml_scores = build_ml_scores(live)
     test_seeds = sorted(test.seed.unique().tolist())
     portfolio_rows = []
+    curve_rows = []
+    trade_rows = []
     for seed in test_seeds:
         prices = prices_by_seed[seed]
         strategies = ("cash", "equal_weight", "equal_weight_rebalanced", "momentum")
+        strategy_results = {}
         for strategy in strategies:
-            result = simulate(prices, strategy=strategy, hold=5 if strategy == "momentum" else 20)
-            portfolio_rows.append({"seed": seed, "strategy": strategy, **{k: result[k] for k in (
-                "total_return", "annualized_mark_return", "annualized_volatility", "sharpe_zero_rate",
-                "max_drawdown", "turnover", "estimated_exit_cost", "trade_count")}})
-        ml_result = simulate(prices, strategy="ml", ml_scores=ml_scores.get(seed, {}), ml_threshold=0.55,
-                             top=5, hold=5, lookback=60)
-        portfolio_rows.append({"seed": seed, "strategy": "ml", **{k: ml_result[k] for k in (
-            "total_return", "annualized_mark_return", "annualized_volatility", "sharpe_zero_rate",
-            "max_drawdown", "turnover", "estimated_exit_cost", "trade_count")}})
+            strategy_results[strategy] = simulate(prices, strategy=strategy, hold=5 if strategy == "momentum" else 20, start=START)
+        strategy_results["ml"] = simulate_ml(prices, int(seed), ml_scores)
+        for strategy, result in strategy_results.items():
+            portfolio_rows.append({"seed": seed, "strategy": strategy,
+                                   "net_liquidation_return": (result["final_net_liquidation"] / result["initial"] - 1),
+                                   "average_cash_exposure": average_cash_exposure(result, prices),
+                                   **{k: result[k] for k in (
+                                       "total_return", "annualized_mark_return", "annualized_volatility", "sharpe_zero_rate",
+                                       "max_drawdown", "turnover", "estimated_exit_cost", "trade_count")}})
+            curve_rows.extend({"seed": seed, "strategy": strategy, "day": day, "equity": equity}
+                              for day, equity in result["curve"])
+            trade_rows.extend({"seed": seed, "strategy": strategy, "day": day, "asset": asset,
+                               "side": side, "qty": qty, "price": price, "cost": cost}
+                              for day, asset, side, qty, price, cost in result["trades"])
+    pd.DataFrame(curve_rows).to_csv(out / "equity_curves.csv", index=False)
+    pd.DataFrame(trade_rows).to_csv(out / "trades.csv", index=False)
     portfolio_df = pd.DataFrame(portfolio_rows)
     portfolio_df.to_csv(out / "per_seed_portfolio_metrics.csv", index=False)
     aggregate = portfolio_df.groupby("strategy").total_return.agg(
@@ -107,6 +159,10 @@ def run(seeds, days=252, assets=12, horizon=5, out=Path("runs/phase2_smoke")):
     (out / "dependency_versions.json").write_text(json.dumps({
         "python": sys.version.split()[0], "platform": platform.platform(),
         "sklearn": sklearn.__version__, "pandas": pd.__version__,
+    }, indent=2))
+    (out / "manifest.json").write_text(json.dumps({
+        "git_commit": git_commit(), "seeds": seeds, "days": days, "assets": assets,
+        "horizon": horizon, "out": str(out), "synthetic_only": True,
     }, indent=2))
     return out, selected_name
 

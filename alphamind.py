@@ -37,7 +37,9 @@ def simulate(prices, strategy="momentum", initial=100000, fee_bps=20, slippage_b
             elif strategy == "equal_weight_rebalanced":
                 chosen=list(range(n)); periodic=True
             elif strategy == "ml":
-                scores = (ml_scores or {}).get(t, {})
+                if ml_scores is None or t not in ml_scores:
+                    raise ValueError(f"no ML scores for decision day {t}")
+                scores = ml_scores[t]
                 ranked = sorted(scores, key=lambda j: (-scores[j], j))
                 chosen = [j for j in ranked[:top] if scores[j] >= ml_threshold]
                 periodic=True
@@ -50,9 +52,7 @@ def simulate(prices, strategy="momentum", initial=100000, fee_bps=20, slippage_b
             if rebalance:
                 signal_equity=cash+sum(shares[j]*prices[t][j] for j in range(n))
                 investable=max(0.0,signal_equity*(1-cash_reserve))
-                raw=[min(max_weight,1.0/len(chosen)) if chosen else 0.0 for _ in chosen]
-                total_raw=sum(raw)
-                target_weight={j:(w/total_raw if total_raw else 0.0) for j,w in zip(chosen,raw)}
+                target_weight={j:min(max_weight,1.0/len(chosen)) for j in chosen}
                 target_qty={j:math.floor(investable*target_weight[j]/prices[t][j]) for j in chosen}
 
                 for j in range(n):
@@ -63,11 +63,14 @@ def simulate(prices, strategy="momentum", initial=100000, fee_bps=20, slippage_b
                         cash+=gross-c; shares[j]-=qty
                         trades.append([t+1,j,"sell",qty,prices[t+1][j],c])
 
+                need=sum(max(0,target_qty[j]-shares[j])*prices[t+1][j] for j in chosen)*(1+cost)
+                scale=min(1.0,cash/need) if need else 1.0
+
                 for j in chosen:
                     desired=target_qty[j]
                     if shares[j] >= desired:
                         continue
-                    qty=desired-shares[j]
+                    qty=math.floor((desired-shares[j])*scale)
                     if qty <= 0:
                         continue
                     gross=qty*prices[t+1][j]; c=gross*cost
