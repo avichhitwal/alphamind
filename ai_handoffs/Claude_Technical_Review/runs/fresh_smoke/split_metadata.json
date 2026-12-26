@@ -1,0 +1,14 @@
+{
+  "train_seeds": [
+    1
+  ],
+  "validation_seeds": [
+    701
+  ],
+  "test_seeds": [
+    851
+  ],
+  "train_samples": 2244,
+  "validation_samples": 2244,
+  "test_samples": 2244
+}

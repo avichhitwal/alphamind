@@ -12,40 +12,75 @@ def market(seed=42, days=252, assets=12):
         prices.append([max(1,p*math.exp(common+rng.gauss(0,vol*0.7))) for p in prices[-1]])
     return prices
 
-def simulate(prices, strategy="momentum", initial=100000, fee_bps=20, slippage_bps=10, lookback=20, hold=20, top=3, start=0, end=None):
+def simulate(prices, strategy="momentum", initial=100000, fee_bps=20, slippage_bps=10,
+             lookback=20, hold=20, top=3, start=0, end=None, max_weight=1.0,
+             cash_reserve=0.0, ml_scores=None, ml_threshold=0.55):
+    if not 0 <= cash_reserve < 1:
+        raise ValueError("cash_reserve must be in [0, 1)")
+    if not 0 < max_weight <= 1:
+        raise ValueError("max_weight must be in (0, 1]")
     end=len(prices)-1 if end is None else end
     n=len(prices[0]); cash=float(initial); shares=[0]*n
     cost=(fee_bps+slippage_bps)/10000
     curve=[(start,initial)]; trades=[]
+    buy_hold_initialized=False
+
     for t in range(start,end):
-        if strategy!="cash" and t>=lookback and (t-start)%hold==0:
-            if strategy=="momentum":
+        rebalance = strategy != "cash" and t >= lookback and (t-start)%hold == 0
+        if rebalance:
+            if strategy == "momentum":
                 ranked=sorted(range(n),key=lambda j:(-(prices[t][j]/prices[t-lookback][j]-1),j))
                 chosen=[j for j in ranked[:top] if prices[t][j]>prices[t-lookback][j]]
-            elif strategy=="equal_weight": chosen=list(range(n))
-            else: raise ValueError("unknown strategy")
-            signal_equity=cash+sum(shares[j]*prices[t][j] for j in range(n))
-            target=signal_equity/len(chosen) if chosen else 0
-            # Signal at close t, execute at next close as a conservative prototype convention.
-            # All orders sized from information available at t; next prices are used only for fills.
-            for j in range(n):
-                if shares[j] and j not in chosen:
-                    gross=shares[j]*prices[t+1][j]; c=gross*cost
-                    cash+=gross-c; trades.append([t+1,j,"sell",shares[j],prices[t+1][j],c]); shares[j]=0
-            for j in chosen:
-                # Existing positions are not rebalanced: avoid hidden same-bar sizing lookahead.
-                if shares[j]: continue
-                budget=min(cash,target)
-                qty=math.floor(budget/(prices[t][j]*(1+cost)))
-                # Use fixed pre-trade notional budget; fill only if cash suffices at execution.
-                gross=qty*prices[t+1][j]; c=gross*cost
-                if qty and gross+c<=cash+1e-9:
-                    cash-=gross+c; shares[j]=qty
-                    trades.append([t+1,j,"buy",qty,prices[t+1][j],c])
+                periodic=True
+            elif strategy in ("equal_weight", "equal_weight_buy_hold"):
+                chosen=list(range(n)); periodic=False
+            elif strategy == "equal_weight_rebalanced":
+                chosen=list(range(n)); periodic=True
+            elif strategy == "ml":
+                scores = (ml_scores or {}).get(t, {})
+                ranked = sorted(scores, key=lambda j: (-scores[j], j))
+                chosen = [j for j in ranked[:top] if scores[j] >= ml_threshold]
+                periodic=True
+            else:
+                raise ValueError("unknown strategy")
+
+            if strategy in ("equal_weight", "equal_weight_buy_hold") and buy_hold_initialized:
+                rebalance=False
+
+            if rebalance:
+                signal_equity=cash+sum(shares[j]*prices[t][j] for j in range(n))
+                investable=max(0.0,signal_equity*(1-cash_reserve))
+                raw=[min(max_weight,1.0/len(chosen)) if chosen else 0.0 for _ in chosen]
+                total_raw=sum(raw)
+                target_weight={j:(w/total_raw if total_raw else 0.0) for j,w in zip(chosen,raw)}
+                target_qty={j:math.floor(investable*target_weight[j]/prices[t][j]) for j in chosen}
+
+                for j in range(n):
+                    desired=target_qty.get(j,0)
+                    if shares[j] > desired:
+                        qty=shares[j]-desired
+                        gross=qty*prices[t+1][j]; c=gross*cost
+                        cash+=gross-c; shares[j]-=qty
+                        trades.append([t+1,j,"sell",qty,prices[t+1][j],c])
+
+                for j in chosen:
+                    desired=target_qty[j]
+                    if shares[j] >= desired:
+                        continue
+                    qty=desired-shares[j]
+                    if qty <= 0:
+                        continue
+                    gross=qty*prices[t+1][j]; c=gross*cost
+                    if gross+c <= cash+1e-9:
+                        cash-=gross+c; shares[j]+=qty
+                        trades.append([t+1,j,"buy",qty,prices[t+1][j],c])
+                if not periodic:
+                    buy_hold_initialized=True
+
         equity=cash+sum(shares[j]*prices[t+1][j] for j in range(n))
         assert cash>=-1e-7 and all(q>=0 for q in shares)
         curve.append((t+1,equity))
-    # End mark only, no forced liquidation; report estimated liquidation cost separately.
+
     values=[v for _,v in curve]
     returns=[b/a-1 for a,b in zip(values,values[1:])]
     peak=values[0]; dd=0
@@ -55,7 +90,16 @@ def simulate(prices, strategy="momentum", initial=100000, fee_bps=20, slippage_b
     vol=statistics.stdev(returns)*math.sqrt(252) if len(returns)>1 else 0
     sharpe=(statistics.mean(returns)*252)/vol if vol else None
     exit_cost=sum(shares[j]*prices[end][j]*cost for j in range(n))
-    return dict(strategy=strategy,start=start,end=end,initial=initial,final_mark=values[-1],final_net_liquidation=values[-1]-exit_cost,total_return=values[-1]/initial-1,annualized_mark_return=ann,max_drawdown=dd,annualized_volatility=vol,sharpe_zero_rate=sharpe,trade_count=len(trades),fees_and_slippage_paid=sum(r[-1] for r in trades),estimated_exit_cost=exit_cost,curve=curve,trades=trades)
+    gross_traded=sum(r[3]*r[4] for r in trades)
+    average_equity=sum(values)/len(values)
+    turnover=gross_traded/average_equity if average_equity else 0.0
+    return dict(strategy=strategy,start=start,end=end,initial=initial,final_mark=values[-1],
+                final_net_liquidation=values[-1]-exit_cost,total_return=values[-1]/initial-1,
+                net_liquidation_return=(values[-1]-exit_cost)/initial-1,
+                annualized_mark_return=ann,max_drawdown=dd,annualized_volatility=vol,
+                sharpe_zero_rate=sharpe,trade_count=len(trades),
+                fees_and_slippage_paid=sum(r[-1] for r in trades),estimated_exit_cost=exit_cost,
+                gross_traded=gross_traded,turnover=turnover,curve=curve,trades=trades)
 
 def run(out, seeds, days=252, assets=12):
     out.mkdir(parents=True,exist_ok=True)
