@@ -40,6 +40,8 @@ def simulate(prices, strategy="momentum", initial=100000, fee_bps=20, slippage_b
                 if ml_scores is None or t not in ml_scores:
                     raise ValueError(f"no ML scores for decision day {t}")
                 scores = ml_scores[t]
+                if set(scores) != set(range(n)):
+                    raise ValueError(f"ML scores for decision day {t} must contain exactly assets 0..{n-1}")
                 ranked = sorted(scores, key=lambda j: (-scores[j], j))
                 chosen = [j for j in ranked[:top] if scores[j] >= ml_threshold]
                 periodic=True

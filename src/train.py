@@ -1,5 +1,6 @@
 import argparse, json, platform, subprocess, sys
 from pathlib import Path
+import hashlib
 import joblib
 import numpy as np
 import pandas as pd
@@ -50,17 +51,49 @@ def metrics(y, pred, prob):
     return out
 
 
+def feature_hash(row, feature_columns):
+    values = np.asarray([float(row[c]) for c in feature_columns], dtype=np.float64)
+    return hashlib.sha256(values.tobytes()).hexdigest()
+
+
 START = 60  # first day with all features; every strategy starts here
 
 
 def build_ml_scores(predictions):
+    required = {"seed", "day", "asset", "probability"}
+    missing_columns = required.difference(predictions.columns)
+    if missing_columns:
+        raise ValueError(f"predictions missing required columns: {sorted(missing_columns)}")
+    if predictions.empty:
+        raise ValueError("prediction input is empty")
     scores = {}
+    seen = set()
     for row in predictions.itertuples(index=False):
-        scores.setdefault(int(row.seed), {}).setdefault(int(row.day), {})[int(row.asset)] = float(row.probability)
+        seed = int(row.seed)
+        day = int(row.day)
+        asset = int(row.asset)
+        probability = float(row.probability)
+        if not 1 <= seed <= 1000:
+            raise ValueError(f"invalid seed identifier {seed}")
+        if day < 0:
+            raise ValueError(f"invalid day identifier {day}")
+        if asset < 0:
+            raise ValueError(f"invalid asset identifier {asset}")
+        if not np.isfinite(probability):
+            raise ValueError(f"probability must be finite: {probability}")
+        if not 0 <= probability <= 1:
+            raise ValueError(f"probability must be in [0, 1]: {probability}")
+        key = (seed, day, asset)
+        if key in seen:
+            raise ValueError(f"duplicate prediction key {key}")
+        seen.add(key)
+        scores.setdefault(seed, {}).setdefault(day, {})[asset] = probability
     return scores
 
 
 def simulate_ml(prices, seed, scores):
+    if seed not in scores:
+        raise ValueError(f"no ML scores for seed {seed}")
     return simulate(prices, strategy="ml", ml_scores=scores[seed], ml_threshold=0.55,
                     top=5, hold=5, lookback=START, start=START)
 
@@ -91,9 +124,14 @@ def run(seeds, days=252, assets=12, horizon=5, out=Path("runs/phase2_smoke")):
     selected.fit(pd.concat([X_train, X_validation]), pd.concat([y_train, y_validation]))
     test_pred = selected.predict(X_test)
     test_prob = selected.predict_proba(X_test)[:, 1] if hasattr(selected, "predict_proba") else test_pred
-    predictions = test[["seed", "day", "asset"]].copy()
+    predictions = test[["seed", "day", "asset"] + FEATURE_COLUMNS].copy()
     predictions["prediction"] = test_pred
     predictions["probability"] = test_prob
+    predictions["model_name"] = selected_name
+    evaluation_predictions = predictions[["seed", "day", "asset", "probability", "model_name"]].copy()
+    evaluation_predictions["feature_hash"] = predictions.apply(
+        lambda row: feature_hash(row, FEATURE_COLUMNS), axis=1)
+    evaluation_predictions.to_csv(out / "evaluation_predictions.csv", index=False)
     predictions.to_csv(out / "predictions.csv", index=False)
     joblib.dump(selected, out / "selected_model.joblib")
     selection.to_csv(out / "model_selection.csv", index=False)
@@ -108,6 +146,41 @@ def run(seeds, days=252, assets=12, horizon=5, out=Path("runs/phase2_smoke")):
     live = pd.concat([point_in_time_dataset(prices_by_seed[x], x)
                       for x in sorted(test.seed.unique())], ignore_index=True)
     live["probability"] = selected.predict_proba(live[FEATURE_COLUMNS])[:, 1]
+    live["model_name"] = selected_name
+    live["feature_hash"] = live.apply(lambda row: feature_hash(row, FEATURE_COLUMNS), axis=1)
+    portfolio_inference_predictions = live[["seed", "day", "asset", "probability", "model_name", "feature_hash"]].copy()
+    portfolio_inference_predictions.to_csv(out / "portfolio_inference_predictions.csv", index=False)
+    eval_keys = evaluation_predictions.set_index(["seed", "day", "asset"])
+    portfolio_keys = portfolio_inference_predictions.set_index(["seed", "day", "asset"])
+    shared = eval_keys.index.intersection(portfolio_keys.index)
+    overlap_rows = []
+    tolerance = 1e-9
+    mismatches = 0
+    for key in shared:
+        evaluation_row = eval_keys.loc[key]
+        portfolio_row = portfolio_keys.loc[key]
+        difference = abs(float(evaluation_row["probability"]) - float(portfolio_row["probability"]))
+        mismatches += difference > tolerance
+        overlap_rows.append({
+            "seed": key[0], "day": key[1], "asset": key[2], "status": "shared",
+            "evaluation_probability": float(evaluation_row["probability"]),
+            "portfolio_probability": float(portfolio_row["probability"]),
+            "absolute_difference": difference,
+            "evaluation_model_name": evaluation_row["model_name"],
+            "portfolio_model_name": portfolio_row["model_name"],
+            "evaluation_feature_hash": evaluation_row["feature_hash"],
+            "portfolio_feature_hash": portfolio_row["feature_hash"],
+        })
+    for key in eval_keys.index.difference(portfolio_keys.index):
+        overlap_rows.append({"seed": key[0], "day": key[1], "asset": key[2], "status": "evaluation_only"})
+    for key in portfolio_keys.index.difference(eval_keys.index):
+        overlap_rows.append({"seed": key[0], "day": key[1], "asset": key[2], "status": "portfolio_inference_only"})
+    pd.DataFrame(overlap_rows).to_csv(out / "prediction_overlap_verification.csv", index=False)
+    if mismatches:
+        raise ValueError(f"{mismatches} evaluation/inference probability mismatches exceed tolerance {tolerance}")
+    for key in shared:
+        if eval_keys.loc[key]["model_name"] != portfolio_keys.loc[key]["model_name"]:
+            raise ValueError(f"model identity mismatch at {key}")
     ml_scores = build_ml_scores(live)
     test_seeds = sorted(test.seed.unique().tolist())
     portfolio_rows = []
