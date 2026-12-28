@@ -6,7 +6,10 @@ import pandas as pd
 
 class TradingCalendar:
     def __init__(self, sessions, calendar_version="injected-v1"):
-        normalized = sorted(set(pd.Timestamp(d).normalize() for d in sessions))
+        normalized = [pd.Timestamp(d).normalize() for d in sessions]
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("trading calendar contains duplicate sessions")
+        normalized = sorted(normalized)
         if not normalized:
             raise ValueError("trading calendar is empty")
         self.sessions = normalized

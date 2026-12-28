@@ -69,6 +69,7 @@ def run(out: Path, config):
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     calendar_hash = hashlib.sha256("|".join(d.strftime("%Y-%m-%d") for d in calendar.sessions).encode()).hexdigest()
     code_commit = __import__("subprocess").run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty_status = __import__("subprocess").run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
     folds, test = expanding_walk_forward(targeted, 0.6, 3, 0.2)
     prediction_frames = []
     fold_metric_rows = []
@@ -111,6 +112,7 @@ def run(out: Path, config):
                     "calendar_hash": calendar_hash,
                     "calendar_version": calendar.calendar_version,
                     "code_commit": code_commit,
+                    "worktree_dirty": bool(dirty_status),
                 })
         return pd.DataFrame(rows)
 
@@ -195,6 +197,7 @@ def run(out: Path, config):
         "calendar_hash": calendar_hash,
         "calendar_version": calendar.calendar_version,
         "code_commit": code_commit,
+        "worktree_dirty": bool(dirty_status),
     }, indent=2))
     (out / "model_metadata.json").write_text(json.dumps({
         "naive": {"version": "zero_return-v1"},
@@ -213,6 +216,7 @@ def run(out: Path, config):
         "configuration_hash": config_hash,
         "calendar_hash": calendar_hash,
         "calendar_version": calendar.calendar_version,
+        "worktree_dirty": bool(dirty_status),
     }, indent=2))
     print(f"completed {out}")
 

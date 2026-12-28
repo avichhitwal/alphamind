@@ -46,6 +46,10 @@ def add_forward_target(data, horizon=5, calendar=None):
     data["label_entry_date"] = pd.NaT
     data["target_end_date"] = pd.NaT
     data["target_horizon"] = horizon
+    data["target_status"] = "incomplete"
+    data["target_rejection_reason"] = pd.NA
+    incomplete_count = 0
+    invalid_count = 0
     for instrument_id, instrument in data.groupby("instrument_id", sort=False):
         observed = {pd.Timestamp(d).normalize(): row_index for d, row_index in zip(
             instrument["trading_date"], instrument.index)}
@@ -54,15 +58,29 @@ def add_forward_target(data, horizon=5, calendar=None):
             try:
                 entry_day = calendar.nth_after(origin_day, 1)
                 exit_day = calendar.nth_after(origin_day, 1 + horizon)
-            except IndexError:
+            except (IndexError, ValueError):
+                incomplete_count += 1
+                data.loc[row_index, "target_rejection_reason"] = "calendar_path_unavailable"
                 continue
             if entry_day not in observed or exit_day not in observed:
+                incomplete_count += 1
+                data.loc[row_index, "target_rejection_reason"] = "missing_entry_or_exit_observation"
                 continue
             entry = data.loc[observed[entry_day], "close"]
             exit_value = data.loc[observed[exit_day], "close"]
+            if pd.isna(entry) or pd.isna(exit_value) or entry <= 0 or exit_value <= 0:
+                invalid_count += 1
+                data.loc[row_index, "target_rejection_reason"] = "invalid_entry_or_exit_price"
+                continue
             data.loc[row_index, "target"] = exit_value / entry - 1
             data.loc[row_index, "forecast_origin"] = origin_day
             data.loc[row_index, "execution_date"] = entry_day
             data.loc[row_index, "label_entry_date"] = entry_day
             data.loc[row_index, "target_end_date"] = exit_day
-    return data.dropna(subset=["target"]).copy()
+            data.loc[row_index, "target_status"] = "complete"
+    data.attrs["incomplete_target_count"] = incomplete_count
+    data.attrs["invalid_target_count"] = invalid_count
+    complete = data[data["target_status"] == "complete"].copy()
+    complete.attrs["incomplete_target_count"] = incomplete_count
+    complete.attrs["invalid_target_count"] = invalid_count
+    return complete

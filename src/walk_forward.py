@@ -2,7 +2,16 @@ import pandas as pd
 
 
 def expanding_walk_forward(data, initial_train_fraction=0.6, fold_count=3, test_fraction=0.2):
-    dates = sorted(pd.unique(data["trading_date"]))
+    if "instrument_id" in data.columns:
+        keys = list(zip(data["instrument_id"].astype(str),
+                        [pd.Timestamp(d).normalize() for d in data["trading_date"]]))
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate instrument/trading dates")
+    else:
+        raw_dates = [pd.Timestamp(d).normalize() for d in data["trading_date"]]
+        if len(raw_dates) != len(set(raw_dates)):
+            raise ValueError("duplicate trading dates")
+    dates = sorted({pd.Timestamp(d).normalize() for d in data["trading_date"]})
     n_dates = len(dates)
     if n_dates < 3:
         raise ValueError("chronological split needs at least three dates")

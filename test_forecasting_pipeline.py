@@ -16,7 +16,7 @@ from src.forecast_metrics import regression_metrics
 from src.forecasting import Forecast, validate_forecast_record
 from src.run_forecasting_pilot import artificial_observations, run
 from src.trading_calendar import synthetic_weekday_calendar
-from src.walk_forward import chronological_split
+from src.walk_forward import chronological_split, expanding_walk_forward
 
 
 def observation(provider="synthetic", instrument="A", day=date(2025, 1, 1),
@@ -234,3 +234,39 @@ def test_pilot_predictions_have_unique_fold_and_provenance(tmp_path):
                 "calendar_version", "code_commit"}
     assert required.issubset(predictions.columns)
     assert predictions[["experiment_id", "instrument_identity", "forecast_origin", "model_name"]].duplicated().sum() == 0
+
+
+def test_missing_target_path_is_explicit_not_silent():
+    calendar = synthetic_weekday_calendar(8)
+    rows = [observation(instrument="A", day=session.date(), close=100 + i)
+            for i, session in enumerate(calendar.sessions) if i != 3]
+    dataset = build_ml_dataset(rows)
+    targeted = add_forward_target(add_features(dataset, calendar=calendar),
+                                  horizon=5, calendar=calendar)
+    assert hasattr(targeted, "attrs")
+    assert targeted.attrs["incomplete_target_count"] > 0
+
+
+def test_duplicate_calendar_sessions_are_deduplicated():
+    with pytest.raises(ValueError):
+        from src.trading_calendar import TradingCalendar
+        TradingCalendar([date(2025, 1, 1), date(2025, 1, 1)])
+
+
+def test_insufficient_history_rejected():
+    with pytest.raises(ValueError):
+        expanding_walk_forward(pd.DataFrame({
+            "trading_date": pd.to_datetime(["2025-01-01"]),
+            "target_end_date": pd.to_datetime([pd.NaT]),
+            "label_entry_date": pd.to_datetime([pd.NaT]),
+        }), 0.6, 3, 0.2)
+
+
+def test_walk_forward_duplicate_dates_rejected():
+    frame = pd.DataFrame({
+        "trading_date": pd.to_datetime(["2025-01-01"] * 2 + [f"2025-01-{i:02d}" for i in range(3, 20)]),
+        "target_end_date": pd.to_datetime([pd.NaT] * 19),
+        "label_entry_date": pd.to_datetime([pd.NaT] * 19),
+    })
+    with pytest.raises(ValueError):
+        expanding_walk_forward(frame, 0.6, 3, 0.2)
