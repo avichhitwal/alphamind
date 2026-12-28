@@ -1,0 +1,12 @@
+{
+  "data_source_type": "artificial_or_synthetic",
+  "providers": [
+    "synthetic"
+  ],
+  "normalization_version": "offline-pilot-v1",
+  "dataset_hash": "3cb260fb5c7dd51e6de60ac7c1bdc8a0d7699973c3c27e413136693d97bcea80",
+  "configuration_hash": "4931dd9152950ac0a609d382e58e32f6693238505723a5f9f7b31195f59db49c",
+  "calendar_hash": "40cee08aa136bd16fcb25e5e64f1c44f118b2d74d5878e667ae544b945b2adc2",
+  "calendar_version": "synthetic-weekday-v1",
+  "code_commit": "92040f9c44e4d9aecbd57c2ee3b153c7cfd44e66"
+}

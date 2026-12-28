@@ -1,0 +1,47 @@
+[
+  {
+    "fold": 1,
+    "train_start": "2025-01-02 00:00:00",
+    "train_end": "2025-04-07 00:00:00",
+    "evaluation_start": "2025-04-08 00:00:00",
+    "evaluation_end": "2025-04-17 00:00:00",
+    "purge_interval": [
+      "2025-04-07 00:00:00",
+      "2025-04-08 00:00:00"
+    ],
+    "train_rows": 186,
+    "evaluation_rows": 6
+  },
+  {
+    "fold": 2,
+    "train_start": "2025-01-02 00:00:00",
+    "train_end": "2025-04-17 00:00:00",
+    "evaluation_start": "2025-04-18 00:00:00",
+    "evaluation_end": "2025-04-29 00:00:00",
+    "purge_interval": [
+      "2025-04-17 00:00:00",
+      "2025-04-18 00:00:00"
+    ],
+    "train_rows": 210,
+    "evaluation_rows": 6
+  },
+  {
+    "fold": 3,
+    "train_start": "2025-01-02 00:00:00",
+    "train_end": "2025-04-29 00:00:00",
+    "evaluation_start": "2025-04-30 00:00:00",
+    "evaluation_end": "2025-05-09 00:00:00",
+    "purge_interval": [
+      "2025-04-29 00:00:00",
+      "2025-04-30 00:00:00"
+    ],
+    "train_rows": 234,
+    "evaluation_rows": 6
+  },
+  {
+    "fold": "test",
+    "test_start": "2025-05-12 00:00:00",
+    "test_end": "2025-06-02 00:00:00",
+    "test_rows": 48
+  }
+]
