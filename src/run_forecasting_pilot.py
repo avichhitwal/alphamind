@@ -19,6 +19,7 @@ from src.dataset_builder import build_ml_dataset
 from src.feature_engineering import add_features, add_forward_target
 from src.forecast_metrics import aggregate_metrics
 from src.walk_forward import expanding_walk_forward
+from src.trading_calendar import synthetic_weekday_calendar
 
 
 FEATURES = ["lag_return_1", "lag_return_5", "rolling_mean_return", "rolling_volatility", "momentum", "volume_ratio"]
@@ -26,12 +27,12 @@ FEATURES = ["lag_return_1", "lag_return_5", "rolling_mean_return", "rolling_vola
 
 def artificial_observations(instruments=("ART-A", "ART-B", "ART-C"), count=120):
     rows = []
-    start = date(2025, 1, 1)
+    calendar = synthetic_weekday_calendar(count)
     for instrument_index, instrument in enumerate(instruments):
         rng = np.random.default_rng(1000 + instrument_index)
         close = 100.0
-        for i in range(count):
-            trading_date = start + timedelta(days=i)
+        for i, trading_timestamp in enumerate(calendar.sessions):
+            trading_date = trading_timestamp.date()
             close *= float(np.exp(rng.normal(0.0003, 0.012)))
             close = round(close, 6)
             volume = 1_000_000 + i * 100 + instrument_index * 10_000
@@ -61,8 +62,13 @@ def run(out: Path, config):
     assert_ml_eligible(observations)
     dataset = build_ml_dataset(observations)
     dataset.attrs["data_source_type"] = "artificial_or_synthetic"
-    featured = add_features(dataset, momentum=5, mean_window=10, volatility_window=10)
-    targeted = add_forward_target(featured, horizon=5)
+    calendar = synthetic_weekday_calendar(int(config["count"]))
+    featured = add_features(dataset, momentum=5, mean_window=10, volatility_window=10, calendar=calendar)
+    targeted = add_forward_target(featured, horizon=5, calendar=calendar)
+    dataset_hash = hashlib.sha256(dataset.to_csv(index=False).encode()).hexdigest()
+    config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    calendar_hash = hashlib.sha256("|".join(d.strftime("%Y-%m-%d") for d in calendar.sessions).encode()).hexdigest()
+    code_commit = __import__("subprocess").run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     folds, test = expanding_walk_forward(targeted, 0.6, 3, 0.2)
     prediction_frames = []
     fold_metric_rows = []
@@ -90,6 +96,7 @@ def run(out: Path, config):
                     "instrument_identity": row["instrument_id"],
                     "forecast_origin": row["forecast_origin"],
                     "execution_date": row["execution_date"],
+                    "label_entry_date": row["label_entry_date"],
                     "target_end_date": row["target_end_date"],
                     "horizon": int(row["target_horizon"]),
                     "model_name": model_name,
@@ -99,6 +106,11 @@ def run(out: Path, config):
                     "lower_quantile": None,
                     "upper_quantile": None,
                     "prediction_status": "ok",
+                    "dataset_hash": dataset_hash,
+                    "configuration_hash": config_hash,
+                    "calendar_hash": calendar_hash,
+                    "calendar_version": calendar.calendar_version,
+                    "code_commit": code_commit,
                 })
         return pd.DataFrame(rows)
 
@@ -178,6 +190,11 @@ def run(out: Path, config):
         "data_source_type": "artificial_or_synthetic",
         "providers": sorted({row.provider for row in observations}),
         "normalization_version": "offline-pilot-v1",
+        "dataset_hash": dataset_hash,
+        "configuration_hash": config_hash,
+        "calendar_hash": calendar_hash,
+        "calendar_version": calendar.calendar_version,
+        "code_commit": code_commit,
     }, indent=2))
     (out / "model_metadata.json").write_text(json.dumps({
         "naive": {"version": "zero_return-v1"},
@@ -185,13 +202,17 @@ def run(out: Path, config):
         "ridge": {"version": "ridge-v1", "alpha": float(config["ridge_alpha"])},
     }, indent=2))
     (out / "manifest.json").write_text(json.dumps({
-        "git_commit": __import__("subprocess").run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
+        "git_commit": code_commit,
         "data_source_type": "artificial_or_synthetic",
         "instruments": list(config["instruments"]),
         "observations": len(observations),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "config": config,
+        "dataset_hash": dataset_hash,
+        "configuration_hash": config_hash,
+        "calendar_hash": calendar_hash,
+        "calendar_version": calendar.calendar_version,
     }, indent=2))
     print(f"completed {out}")
 

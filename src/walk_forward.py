@@ -28,10 +28,11 @@ def expanding_walk_forward(data, initial_train_fraction=0.6, fold_count=3, test_
         train_boundary = pd.Timestamp(train_dates[-1])
         eval_boundary = pd.Timestamp(eval_dates[-1])
 
+        evaluation_start = pd.Timestamp(eval_dates[0])
         train = data[
             data["trading_date"].isin(train_dates) &
             (data["target_end_date"].notna()) &
-            (data["target_end_date"] <= train_boundary)
+            (data["target_end_date"] < evaluation_start)
         ].copy()
         validation = data[
             data["trading_date"].isin(eval_dates) &
@@ -49,9 +50,10 @@ def expanding_walk_forward(data, initial_train_fraction=0.6, fold_count=3, test_
             "validation": validation,
         })
     test_boundary = pd.Timestamp(test_dates[-1])
+    test_start = pd.Timestamp(test_dates[0])
     test = data[
         data["trading_date"].isin(test_dates) &
-        (data["label_entry_date"] > pd.Timestamp(pretest_dates[-1])) &
+        (data["label_entry_date"] >= test_start) &
         (data["target_end_date"] <= test_boundary)
     ].copy()
     return folds, test

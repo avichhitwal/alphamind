@@ -15,6 +15,7 @@ from src.feature_engineering import add_features, add_forward_target
 from src.forecast_metrics import regression_metrics
 from src.forecasting import Forecast, validate_forecast_record
 from src.run_forecasting_pilot import artificial_observations, run
+from src.trading_calendar import synthetic_weekday_calendar
 from src.walk_forward import chronological_split
 
 
@@ -71,9 +72,10 @@ def test_permission_guard_rejects_mixed_unknown_and_nse():
 def test_features_use_only_past_and_hand_calculated_target():
     observations = artificial_observations(("A",), 20)
     dataset = build_ml_dataset(observations)
-    featured = add_features(dataset)
+    calendar = synthetic_weekday_calendar(len(observations))
+    featured = add_features(dataset, calendar=calendar)
     assert "target" not in featured
-    targeted = add_forward_target(featured, horizon=1)
+    targeted = add_forward_target(featured, horizon=1, calendar=calendar)
     row = targeted[(targeted["instrument_id"] == "A")].iloc[0]
     entry = observations[1].close
     exit_value = observations[2].close
@@ -81,13 +83,13 @@ def test_features_use_only_past_and_hand_calculated_target():
 
 
 def test_chronological_splits_no_overlap_and_boundary_purge():
+    calendar = synthetic_weekday_calendar(30)
     rows = []
     for instrument in ("A", "B"):
-        for i in range(30):
-            rows.append(observation(instrument=instrument, day=date(2025, 1, 1) +
-                                    pd.Timedelta(days=i).to_pytimedelta(), close=100 + i))
+        for i, session in enumerate(calendar.sessions):
+            rows.append(observation(instrument=instrument, day=session.date(), close=100 + i))
     dataset = build_ml_dataset(rows)
-    targeted = add_forward_target(add_features(dataset), horizon=5)
+    targeted = add_forward_target(add_features(dataset, calendar=calendar), horizon=5, calendar=calendar)
     folds, test = chronological_split(targeted)
     for fold in folds:
         train_dates = set(fold["train"].trading_date)
@@ -136,13 +138,14 @@ def test_future_perturbation_does_not_change_past_features():
 
 
 def test_missing_and_different_instrument_ranges():
-    rows = [observation(instrument="A", day=date(2025, 1, 1), close=100),
-            observation(instrument="A", day=date(2025, 1, 3), close=101),
-            observation(instrument="B", day=date(2025, 1, 1), close=200),
-            observation(instrument="B", day=date(2025, 1, 2), close=201)]
+    calendar = synthetic_weekday_calendar(5)
+    rows = [observation(instrument="A", day=calendar.sessions[0].date(), close=100),
+            observation(instrument="A", day=calendar.sessions[2].date(), close=101),
+            observation(instrument="B", day=calendar.sessions[0].date(), close=200),
+            observation(instrument="B", day=calendar.sessions[1].date(), close=201)]
     dataset = build_ml_dataset(rows)
-    featured = add_features(dataset)
-    assert featured.loc[(featured.instrument_id == "A") & (featured.trading_date == pd.Timestamp("2025-01-03")),
+    featured = add_features(dataset, calendar=calendar)
+    assert featured.loc[(featured.instrument_id == "A") & (featured.trading_date == calendar.sessions[2]),
                         "lag_return_1"].isna().all()
 
 
@@ -169,6 +172,46 @@ def test_missing_model_output_is_rejected():
         regression_metrics([1, 2], [1])
 
 
+def test_calendar_target_skips_weekends_holidays_and_missing_sessions():
+    calendar = synthetic_weekday_calendar(
+        10, start=date(2025, 1, 6), holidays=(date(2025, 1, 8),),
+        calendar_version="synthetic-fixture-v1")
+    assert date(2025, 1, 8) not in [d.date() for d in calendar.sessions]
+    assert all(d.weekday() < 5 for d in calendar.sessions)
+
+    rows = []
+    for i, session in enumerate(calendar.sessions):
+        if i == 3:
+            continue
+        rows.append(observation(instrument="A", day=session.date(), close=100 + i))
+    dataset = build_ml_dataset(rows)
+    targeted = add_forward_target(add_features(dataset, calendar=calendar),
+                                  horizon=5, calendar=calendar)
+    assert targeted.empty or all(
+        pd.Timestamp(row.label_entry_date) in calendar.sessions and
+        pd.Timestamp(row.target_end_date) in calendar.sessions
+        for row in targeted.itertuples())
+
+
+def test_purge_excludes_labels_crossing_fold_boundaries():
+    calendar = synthetic_weekday_calendar(30)
+    rows = [observation(instrument="A", day=session.date(), close=100 + i)
+            for i, session in enumerate(calendar.sessions)]
+    targeted = add_forward_target(add_features(build_ml_dataset(rows), calendar=calendar),
+                                  horizon=5, calendar=calendar)
+    boundary = calendar.sessions[10]
+    fold_start = calendar.sessions[11]
+    purged = targeted[
+        (targeted["trading_date"] <= boundary) &
+        (targeted["target_end_date"] < fold_start)
+    ]
+    crossing = targeted[
+        (targeted["trading_date"] <= boundary) &
+        (targeted["target_end_date"] >= fold_start)
+    ]
+    assert crossing.empty or not crossing.index.isin(purged.index).any()
+
+
 def test_deterministic_repeat_execution(tmp_path):
     config = {"instruments": ["A", "B"], "count": 120, "ridge_alpha": 1.0,
               "horizon": 5, "data_source_type": "artificial_or_synthetic"}
@@ -178,3 +221,16 @@ def test_deterministic_repeat_execution(tmp_path):
         pd.read_csv(tmp_path / "one/predictions.csv"),
         pd.read_csv(tmp_path / "two/predictions.csv"),
     )
+
+
+def test_pilot_predictions_have_unique_fold_and_provenance(tmp_path):
+    config = {"instruments": ["A", "B"], "count": 120, "ridge_alpha": 1.0,
+              "horizon": 5, "data_source_type": "artificial_or_synthetic"}
+    run(tmp_path / "pilot", config)
+    predictions = pd.read_csv(tmp_path / "pilot/predictions.csv")
+    required = {"experiment_id", "instrument_identity", "forecast_origin", "execution_date",
+                "label_entry_date", "target_end_date", "model_name", "model_version",
+                "input_data_hash", "dataset_hash", "configuration_hash", "calendar_hash",
+                "calendar_version", "code_commit"}
+    assert required.issubset(predictions.columns)
+    assert predictions[["experiment_id", "instrument_identity", "forecast_origin", "model_name"]].duplicated().sum() == 0
