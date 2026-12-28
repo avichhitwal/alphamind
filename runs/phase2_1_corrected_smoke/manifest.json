@@ -1,0 +1,13 @@
+{
+  "git_commit": "d3afb8b93371a76e280bebfdffb05f0f8f9421b6",
+  "seeds": [
+    1,
+    701,
+    851
+  ],
+  "days": 252,
+  "assets": 12,
+  "horizon": 5,
+  "out": "runs\\phase2_1_corrected_smoke",
+  "synthetic_only": true
+}
