@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 *.pyc
 /runs/patched_*/
+/runs/offline_forecasting_pilot_audit_clean/
 data/raw/
 data/cache/
 data/private/
