@@ -1,0 +1,13 @@
+{
+  "naive": {
+    "version": "zero_return-v1"
+  },
+  "momentum": {
+    "version": "trailing_return-v1",
+    "window": 5
+  },
+  "ridge": {
+    "version": "ridge-v1",
+    "alpha": 1.0
+  }
+}

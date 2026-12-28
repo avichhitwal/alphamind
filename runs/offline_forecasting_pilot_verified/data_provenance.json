@@ -1,0 +1,7 @@
+{
+  "data_source_type": "artificial_or_synthetic",
+  "providers": [
+    "synthetic"
+  ],
+  "normalization_version": "offline-pilot-v1"
+}

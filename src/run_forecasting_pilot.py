@@ -18,7 +18,7 @@ from src.data_adapters import MarketObservation, assert_ml_eligible
 from src.dataset_builder import build_ml_dataset
 from src.feature_engineering import add_features, add_forward_target
 from src.forecast_metrics import aggregate_metrics
-from src.walk_forward import chronological_split
+from src.walk_forward import expanding_walk_forward
 
 
 FEATURES = ["lag_return_1", "lag_return_5", "rolling_mean_return", "rolling_volatility", "momentum", "volume_ratio"]
@@ -63,50 +63,116 @@ def run(out: Path, config):
     dataset.attrs["data_source_type"] = "artificial_or_synthetic"
     featured = add_features(dataset, momentum=5, mean_window=10, volatility_window=10)
     targeted = add_forward_target(featured, horizon=5)
-    splits = chronological_split(targeted)
-    for name in ("train", "validation", "test"):
-        splits[name] = splits[name].replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES)
-
-    train = splits["train"]
-    test = splits["test"]
-    train_x = train[FEATURES]
-    train_y = train["target"]
-    ridge = make_pipeline(StandardScaler(), Ridge(alpha=float(config["ridge_alpha"])))
-    ridge.fit(train_x, train_y)
-
+    folds, test = expanding_walk_forward(targeted, 0.6, 3, 0.2)
     prediction_frames = []
-    for name, model in (("naive", lambda frame: np.zeros(len(frame))),
-                        ("momentum", lambda frame: frame["momentum"].fillna(0).to_numpy()),
-                        ("ridge", lambda frame: ridge.predict(frame[FEATURES]))):
-        prediction = model(test)
-        prediction_frames.append(pd.DataFrame({
-            "model": name,
-            "instrument_id": test["instrument_id"].to_numpy(),
-            "forecast_origin": test["forecast_origin"].to_numpy(),
-            "execution_date": test["execution_date"].to_numpy(),
-            "target_end_date": test["target_end_date"].to_numpy(),
-            "actual": test["target"].to_numpy(),
-            "prediction": prediction,
-        }))
+    fold_metric_rows = []
+    per_instrument_fold_rows = []
+
+    def input_hash(frame):
+        values = frame[FEATURES].fillna(0).to_numpy(dtype=float).tobytes()
+        dates = "|".join(frame["trading_date"].astype(str)).encode()
+        return hashlib.sha256(values + dates).hexdigest()
+
+    def records_for(evaluation, fold_id, ridge):
+        evaluation = evaluation.replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES).copy()
+        if evaluation.empty:
+            return pd.DataFrame()
+        model_predictions = {
+            "naive": (np.zeros(len(evaluation)), "zero_return-v1"),
+            "momentum": (evaluation["momentum"].fillna(0).to_numpy(), "trailing_return-v1"),
+            "ridge": (ridge.predict(evaluation[FEATURES]), "ridge-v1"),
+        }
+        rows = []
+        for model_name, (values, version) in model_predictions.items():
+            for i, (_, row) in enumerate(evaluation.iterrows()):
+                rows.append({
+                    "experiment_id": f"offline_pilot_{fold_id}",
+                    "instrument_identity": row["instrument_id"],
+                    "forecast_origin": row["forecast_origin"],
+                    "execution_date": row["execution_date"],
+                    "target_end_date": row["target_end_date"],
+                    "horizon": int(row["target_horizon"]),
+                    "model_name": model_name,
+                    "model_version": version,
+                    "input_data_hash": input_hash(evaluation),
+                    "point_forecast": float(values[i]),
+                    "lower_quantile": None,
+                    "upper_quantile": None,
+                    "prediction_status": "ok",
+                })
+        return pd.DataFrame(rows)
+
+    for fold in folds:
+        train = fold["train"].replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES)
+        evaluation = fold["validation"].replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES)
+        ridge = make_pipeline(StandardScaler(), Ridge(alpha=float(config["ridge_alpha"])))
+        ridge.fit(train[FEATURES], train["target"])
+        records = records_for(evaluation, fold["fold"], ridge)
+        prediction_frames.append(records)
+        for model_name, frame in records.groupby("model_name"):
+            joined = frame.merge(
+                evaluation[["instrument_id", "forecast_origin", "target"]].rename(
+                    columns={"instrument_id": "instrument_identity", "forecast_origin": "forecast_origin"}),
+                on=["instrument_identity", "forecast_origin"], how="left")
+            metrics = aggregate_metrics(joined.rename(columns={
+                "instrument_identity": "instrument_id",
+                "target": "actual",
+                "point_forecast": "prediction",
+            }))[1]
+            fold_metric_rows.append({"fold": fold["fold"], "model": model_name, **metrics})
+            per, _ = aggregate_metrics(joined.rename(columns={
+                "instrument_identity": "instrument_id",
+                "target": "actual",
+                "point_forecast": "prediction",
+            }))
+            per_instrument_fold_rows.extend(per.assign(fold=fold["fold"], model=model_name).to_dict("records"))
+
+    all_dates = sorted(pd.unique(targeted["trading_date"]))
+    test_size = int(len(all_dates) * 0.2)
+    test_train_dates = all_dates[:-test_size]
+    test_train = targeted[
+        targeted["trading_date"].isin(test_train_dates) &
+        (targeted["target_end_date"] <= pd.Timestamp(test_train_dates[-1]))
+    ].replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES)
+    ridge = make_pipeline(StandardScaler(), Ridge(alpha=float(config["ridge_alpha"])))
+    ridge.fit(test_train[FEATURES], test_train["target"])
+    test_records = records_for(test.replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES), "test", ridge)
+    prediction_frames.append(test_records)
+    test_evaluation = test.replace([np.inf, -np.inf], np.nan).dropna(subset=FEATURES)
+    for model_name, frame in test_records.groupby("model_name"):
+        joined = frame.merge(test_evaluation[["instrument_id", "forecast_origin", "target"]].rename(
+            columns={"instrument_id": "instrument_identity"}),
+            on=["instrument_identity", "forecast_origin"], how="left")
+        metrics = aggregate_metrics(joined.rename(columns={
+            "instrument_identity": "instrument_id",
+            "target": "actual",
+            "point_forecast": "prediction",
+        }))[1]
+        fold_metric_rows.append({"fold": "test", "model": model_name, **metrics})
+
     predictions = pd.concat(prediction_frames, ignore_index=True)
+    predictions = predictions.drop_duplicates(["experiment_id", "instrument_identity", "forecast_origin", "model_name"])
     predictions.to_csv(out / "predictions.csv", index=False)
-
+    pd.DataFrame(fold_metric_rows).to_csv(out / "fold_metrics.csv", index=False)
+    all_fold_metrics = pd.DataFrame(fold_metric_rows)
     aggregate_rows = []
-    per_rows = []
-    for model, frame in predictions.groupby("model"):
-        per, aggregate = aggregate_metrics(frame)
-        aggregate_rows.append({"model": model, **aggregate})
-        per_rows.append(per.assign(model=model))
+    naive_mae = all_fold_metrics[all_fold_metrics["model"] == "naive"]["mae"].mean()
+    for model, frame in all_fold_metrics.groupby("model"):
+        aggregate_rows.append({"model": model, "fold_count": len(frame),
+                               "mean_mae": frame["mae"].mean(), "mean_rmse": frame["rmse"].mean(),
+                               "prediction_count": frame["prediction_count"].sum(),
+                               "naive_relative_mae": None if naive_mae == 0 or model == "naive"
+                               else frame["mae"].mean() / naive_mae - 1})
     pd.DataFrame(aggregate_rows).to_csv(out / "aggregate_metrics.csv", index=False)
-    pd.concat(per_rows).to_csv(out / "per_instrument_metrics.csv", index=False)
-
-    split_metadata = {
-        name: {
-            "start": str(frame["trading_date"].min()),
-            "end": str(frame["trading_date"].max()),
-            "rows": len(frame),
-        } for name, frame in splits.items()
-    }
+    pd.DataFrame(per_instrument_fold_rows).to_csv(out / "per_instrument_metrics.csv", index=False)
+    split_metadata = [{"fold": fold["fold"], "train_start": str(fold["train_start"]),
+                       "train_end": str(fold["train_end"]), "evaluation_start": str(fold["evaluation_start"]),
+                       "evaluation_end": str(fold["evaluation_end"]),
+                       "purge_interval": [str(x) for x in fold["purge_interval"]],
+                       "train_rows": len(fold["train"]), "evaluation_rows": len(fold["validation"])}
+                      for fold in folds]
+    split_metadata.append({"fold": "test", "test_start": str(test["trading_date"].min()),
+                           "test_end": str(test["trading_date"].max()), "test_rows": len(test)})
     (out / "split_metadata.json").write_text(json.dumps(split_metadata, indent=2))
     (out / "data_provenance.json").write_text(json.dumps({
         "data_source_type": "artificial_or_synthetic",

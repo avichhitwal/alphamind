@@ -33,3 +33,16 @@ def aggregate_metrics(predictions):
         per_instrument.append({"instrument_id": instrument, **metrics})
     overall = regression_metrics(predictions["actual"], predictions["prediction"])
     return pd.DataFrame(per_instrument), overall
+
+
+def naive_relative_mae(predictions, naive_predictions):
+    actual = np.asarray(predictions["actual"], dtype=float)
+    prediction = np.asarray(predictions["prediction"], dtype=float)
+    naive = np.asarray(naive_predictions, dtype=float)
+    if len(actual) != len(prediction) or len(actual) != len(naive):
+        raise ValueError("relative-MAE inputs must have equal lengths")
+    baseline = float(np.mean(np.abs(naive - actual)))
+    candidate = float(np.mean(np.abs(prediction - actual)))
+    if baseline == 0:
+        return None
+    return candidate / baseline - 1

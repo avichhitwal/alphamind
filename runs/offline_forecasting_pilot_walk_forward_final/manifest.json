@@ -1,0 +1,23 @@
+{
+  "git_commit": "f923022e60d3f3e9ea722955c62747165594b58d",
+  "data_source_type": "artificial_or_synthetic",
+  "instruments": [
+    "ART-A",
+    "ART-B",
+    "ART-C"
+  ],
+  "observations": 360,
+  "python": "3.13.3",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "config": {
+    "instruments": [
+      "ART-A",
+      "ART-B",
+      "ART-C"
+    ],
+    "count": 120,
+    "horizon": 5,
+    "ridge_alpha": 1.0,
+    "data_source_type": "artificial_or_synthetic"
+  }
+}

@@ -41,6 +41,16 @@ class NaiveNoChange:
                         float(values[-1]))
 
 
+def validate_forecast_record(forecast: Forecast) -> None:
+    if forecast.execution_date <= forecast.forecast_origin:
+        raise ValueError("execution date must be after forecast origin")
+    if forecast.horizon <= 0:
+        raise ValueError("horizon must be positive")
+    if not np.isfinite(forecast.point_forecast):
+        raise ValueError("point forecast must be finite")
+    validate_quantiles(forecast)
+
+
 def validate_quantiles(forecast: Forecast) -> None:
     quantiles = [forecast.lower_quantile, forecast.median_quantile, forecast.upper_quantile]
     present = [value for value in quantiles if value is not None]
