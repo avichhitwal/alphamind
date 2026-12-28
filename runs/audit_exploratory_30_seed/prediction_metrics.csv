@@ -1,0 +1,2 @@
+model,split,accuracy,roc_auc
+logistic_c=10.0,test,0.5176597582037996,0.525122692090303

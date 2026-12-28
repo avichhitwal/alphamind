@@ -1,0 +1,13 @@
+{
+  "git_commit": "f7ce0c77953d43329ba49e6f19bed2bf824ad703",
+  "seeds": [
+    1,
+    701,
+    851
+  ],
+  "days": 252,
+  "assets": 12,
+  "horizon": 5,
+  "out": "runs\\audit_smoke_3_seed",
+  "synthetic_only": true
+}
