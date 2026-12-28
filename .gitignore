@@ -3,3 +3,8 @@ __pycache__/
 .pytest_cache/
 *.pyc
 /runs/patched_*/
+data/raw/
+data/cache/
+data/private/
+.env
+*.pem

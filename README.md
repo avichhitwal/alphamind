@@ -72,3 +72,21 @@ assumed to contain every artifact.
 
 See `AUDIT_REPORT.md` and independent-review handoffs for audit context. Synthetic results are not
 real investment evidence or profitability claims.
+
+## Real-data foundation (offline)
+
+The offline foundation includes permission-aware provider schemas and mocked NSE MCP/Upstox parsing
+in `src/data_adapters.py`, plus a minimal forecasting interface in `src/forecasting.py`.
+
+- NSE MCP observations are marked `ml_eligible=False` and cannot enter ML training through
+  `assert_ml_eligible`.
+- Upstox mock observations are structurally ML-eligible only under a separate policy review.
+- No live NSE or Upstox connection is claimed.
+- No credentials are required for mocked tests.
+- Private data/cache locations are excluded through `.gitignore`.
+
+Copy `.env.example` to a local `.env` only for future live adapter configuration; never commit it.
+
+Optional large pretrained checkpoints (TimesFM 2.5 and Chronos) are not downloaded or integrated
+in this foundation phase. License, size and CPU feasibility require source/package verification
+before optional dependencies are added.
