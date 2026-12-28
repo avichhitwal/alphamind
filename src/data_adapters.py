@@ -2,7 +2,9 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
+from time import sleep
 from typing import Iterable
+import time
 
 
 @dataclass(frozen=True)
@@ -38,7 +40,7 @@ def validate_observation(row: MarketObservation) -> None:
         raise ValueError("volume is negative")
     if row.open <= 0 or row.high <= 0 or row.low <= 0 or row.close <= 0:
         raise ValueError("prices must be positive")
-    if row.adjustment_status not in {"unknown", "unadjusted", "split_adjusted", "fully_adjusted"}:
+    if row.adjustment_status not in {"unknown", "unadjusted", "split_adjusted", "fully_adjusted", "synthetic"}:
         raise ValueError("invalid adjustment_status")
 
 
@@ -134,3 +136,48 @@ def records(rows: Iterable[MarketObservation]) -> list[dict]:
                 item[key] = item[key].isoformat()
         result.append(item)
     return result
+
+
+def chunk_date_ranges(start: date, end: date, max_days: int):
+    if max_days <= 0:
+        raise ValueError("max_days must be positive")
+    if start > end:
+        raise ValueError("start date is after end date")
+    ranges = []
+    cursor = start
+    while cursor <= end:
+        final = cursor + __import__("datetime").timedelta(days=max_days - 1)
+        final = min(final, end)
+        ranges.append((cursor, final))
+        if final == end:
+            break
+        cursor = final + __import__("datetime").timedelta(days=1)
+    return ranges
+
+
+def retry_request(operation, max_attempts=3, delay=0.1, max_delay=1.0,
+                  retryable_statuses=(429, 500, 502, 503, 504), sleeper=time.sleep):
+    if max_attempts <= 0:
+        raise ValueError("max_attempts must be positive")
+    delay = min(delay, max_delay)
+    for attempt in range(max_attempts):
+        try:
+            return operation()
+        except Exception as exc:
+            status = getattr(exc, "status_code", None)
+            if status not in retryable_statuses or attempt == max_attempts - 1:
+                raise
+            sleeper(delay)
+            delay = min(delay * 2, max_delay)
+
+
+@dataclass(frozen=True)
+class InstrumentIdentity:
+    internal_id: str
+    provider: str
+    exchange: str
+    symbol: str
+    provider_instrument_key: str | None = None
+    isin: str | None = None
+    valid_from: date | None = None
+    valid_to: date | None = None

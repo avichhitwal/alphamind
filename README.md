@@ -90,3 +90,14 @@ Copy `.env.example` to a local `.env` only for future live adapter configuration
 Optional large pretrained checkpoints (TimesFM 2.5 and Chronos) are not downloaded or integrated
 in this foundation phase. License, size and CPU feasibility require source/package verification
 before optional dependencies are added.
+
+## Offline forecasting pilot
+
+Run the complete artificial/synthetic-only pilot:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.run_forecasting_pilot --config configs/offline_forecasting_pilot.json --out runs/offline_forecasting_pilot
+```
+
+This command is not real-market evidence. It uses deterministic artificial observations and writes
+chronological split, provenance, prediction and metric artifacts.

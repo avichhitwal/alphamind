@@ -1,0 +1,7 @@
+{
+  "instruments": ["ART-A", "ART-B", "ART-C"],
+  "count": 120,
+  "horizon": 5,
+  "ridge_alpha": 1.0,
+  "data_source_type": "artificial_or_synthetic"
+}
