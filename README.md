@@ -2,6 +2,26 @@
 
 Research-only synthetic portfolio and supervised-ML prototype. It has no broker integration or live-trading support.
 
+## Current status
+
+AlphaMind currently implements deterministic synthetic market generation, point-in-time features,
+forward labels, seed-partitioned model selection, and synthetic portfolio strategies. It does not
+implement real-market ingestion, brokerage integration, live trading, or reliable stock
+recommendations. Synthetic experiment results are exploratory and must not be interpreted as
+real-market performance evidence.
+
+The 1,000-seed experiment must not be run until the independent-review gates in this repository are
+satisfied.
+
+## Strategy definitions
+
+- `cash`: no invested positions.
+- `equal_weight` / `equal_weight_buy_hold`: compatibility buy-and-hold equal-weight behavior.
+- `equal_weight_rebalanced`: periodically rebalanced target weights.
+- `momentum`: periodic momentum ranking.
+- `ml`: model probabilities mapped as `ml_scores[seed][day][asset]`, thresholded and executed through
+  the same target-weight engine.
+
 ## Windows setup
 
 ```powershell
@@ -35,6 +55,20 @@ Features are calculated using closes available at day `t`. Strategies signal aft
 
 ## Outputs
 
-Baseline runs produce `manifest.json`, `results.json`, `summary.csv`, and `equity_curves.csv`. ML smoke runs save model selection, prediction metrics, predictions, split metadata, dependency versions, and test-seed portfolio metrics under the requested run directory.
+Baseline runs produce `manifest.json`, `results.json`, `summary.csv`, and `equity_curves.csv`. ML runs
+save model selection, prediction metrics, predictions, split metadata, dependency versions, and
+test-seed portfolio metrics under the requested run directory. Depending on the implementation
+revision, newer runs may also save curves and trades; stored historical directories should not be
+assumed to contain every artifact.
 
-See `AUDIT_REPORT.md` for the audit and limitations. Synthetic results are not real investment evidence or profitability claims.
+## Known limitations
+
+- The synthetic generator uses shared regimes/statistics across assets and should not be considered
+  evidence of persistent stock-level alpha.
+- Stored Phase 2 3-/30-seed directories have incomplete manifests or raw-output coverage and require
+  provenance review before reproducibility claims.
+- Headline and net-liquidation returns are distinct concepts and must not be conflated.
+- Independent-seed partitions are not a substitute for careful temporal validation.
+
+See `AUDIT_REPORT.md` and independent-review handoffs for audit context. Synthetic results are not
+real investment evidence or profitability claims.
